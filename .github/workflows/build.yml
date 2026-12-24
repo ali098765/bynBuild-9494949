@@ -1,0 +1,81 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Generate missing Android platform files
+        run: flutter create --platforms=android .
+
+      - name: Fix compileSdk & minSdk for plugins
+        run: |
+          if [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle.kts
+            sed -i 's/minSdk = .*/minSdk = 21/' android/app/build.gradle.kts
+          elif [ -f android/app/build.gradle ]; then
+            sed -i 's/compileSdk .*/compileSdk 35/' android/app/build.gradle
+            sed -i 's/compileSdkVersion .*/compileSdkVersion 35/' android/app/build.gradle
+            sed -i 's/minSdk .*/minSdk 21/' android/app/build.gradle
+            sed -i 's/minSdkVersion .*/minSdkVersion 21/' android/app/build.gradle
+          fi
+
+      - name: Configure Gradle mirror to bypass 429 rate limit
+        run: |
+          mkdir -p ~/.gradle
+          cat <<'EOF' > ~/.gradle/init.gradle
+          allprojects {
+            repositories {
+              maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build Debug APK
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --debug && break
+            echo "Build failed (likely 429 rate limit). Retrying in 20s... ($i/3)"
+            sleep 20
+          done
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iptv-checker-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
